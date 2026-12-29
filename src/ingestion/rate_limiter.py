@@ -13,14 +13,33 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T")
 
 
-def load_env_file() -> None:
-    """Load environment variables from .env if python-dotenv is installed."""
+def load_env_file(env_path: str = ".env") -> None:
+    """Load environment variables from .env (uses python-dotenv or pure-Python fallback)."""
     try:
         from dotenv import load_dotenv
 
-        load_dotenv()
+        load_dotenv(dotenv_path=env_path)
+        return
     except ImportError:
-        logger.debug("python-dotenv not installed; relying on process environment variables.")
+        pass
+
+    from pathlib import Path
+
+    path = Path(env_path)
+    if not path.exists():
+        return
+
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip()
+        if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+            val = val[1:-1]
+        if key and key not in os.environ:
+            os.environ[key] = val
 
 
 class RateLimiter:

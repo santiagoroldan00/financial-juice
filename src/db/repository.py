@@ -279,3 +279,183 @@ def get_table_counts(conn: sqlite3.Connection) -> dict[str, int]:
         row = conn.execute(f"SELECT COUNT(*) FROM {table};").fetchone()
         counts[table] = int(row[0]) if row else 0
     return counts
+
+
+def get_prices_for_symbol(
+    conn: sqlite3.Connection,
+    symbol: str,
+    end_date: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return daily OHLCV rows for a symbol ordered by date ASC, optionally <= end_date."""
+    sql = (
+        "SELECT symbol, date, open, high, low, close, adj_close, volume "
+        "FROM daily_prices WHERE symbol = ?"
+    )
+    params: list[Any] = [symbol]
+    if end_date is not None:
+        sql += " AND date <= ?"
+        params.append(end_date)
+    sql += " ORDER BY date ASC;"
+    rows = conn.execute(sql, params).fetchall()
+    return [
+        {
+            "symbol": r[0],
+            "date": r[1],
+            "open": r[2],
+            "high": r[3],
+            "low": r[4],
+            "close": r[5],
+            "adj_close": r[6],
+            "volume": r[7],
+        }
+        for r in rows
+    ]
+
+
+def get_macro_series_up_to(
+    conn: sqlite3.Connection,
+    series_id: str,
+    end_date: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return macro observations for a series ordered by date ASC, optionally <= end_date."""
+    sql = "SELECT series_id, date, value FROM macro_series WHERE series_id = ?"
+    params: list[Any] = [series_id]
+    if end_date is not None:
+        sql += " AND date <= ?"
+        params.append(end_date)
+    sql += " ORDER BY date ASC;"
+    rows = conn.execute(sql, params).fetchall()
+    return [{"series_id": r[0], "date": r[1], "value": r[2]} for r in rows]
+
+
+def get_fundamentals_as_of(
+    conn: sqlite3.Connection,
+    symbol: str,
+    as_of_date: str,
+) -> list[dict[str, Any]]:
+    """Return fundamentals strictly with filing_date <= as_of_date (no look-ahead bias)."""
+    rows = conn.execute(
+        """
+        SELECT symbol, filing_date, period_end, revenue, net_income, fcf,
+               total_debt, cash, ebitda, roe, roic, pe_ratio
+        FROM fundamentals
+        WHERE symbol = ? AND filing_date <= ?
+        ORDER BY period_end DESC, filing_date DESC;
+        """,
+        (symbol, as_of_date),
+    ).fetchall()
+    return [
+        {
+            "symbol": r[0],
+            "filing_date": r[1],
+            "period_end": r[2],
+            "revenue": r[3],
+            "net_income": r[4],
+            "fcf": r[5],
+            "total_debt": r[6],
+            "cash": r[7],
+            "ebitda": r[8],
+            "roe": r[9],
+            "roic": r[10],
+            "pe_ratio": r[11],
+        }
+        for r in rows
+    ]
+
+
+def get_upcoming_earnings(
+    conn: sqlite3.Connection,
+    symbol: str,
+    as_of_date: str,
+    within_days: int = 7,
+) -> list[dict[str, Any]]:
+    """Return earnings events between as_of_date and as_of_date + within_days."""
+    rows = conn.execute(
+        """
+        SELECT symbol, report_date, eps_estimate, revenue_estimate, hour, quarter, year
+        FROM earnings_calendar
+        WHERE symbol = ?
+          AND report_date >= ?
+          AND report_date <= date(?, '+' || ? || ' days')
+        ORDER BY report_date ASC;
+        """,
+        (symbol, as_of_date, as_of_date, int(within_days)),
+    ).fetchall()
+    return [
+        {
+            "symbol": r[0],
+            "report_date": r[1],
+            "eps_estimate": r[2],
+            "revenue_estimate": r[3],
+            "hour": r[4],
+            "quarter": r[5],
+            "year": r[6],
+        }
+        for r in rows
+    ]
+
+
+def get_ticker_metadata(
+    conn: sqlite3.Connection,
+    symbols: Iterable[str] | None = None,
+) -> dict[str, dict[str, Any]]:
+    """Return ticker metadata keyed by symbol."""
+    if symbols is not None:
+        sym_list = list(symbols)
+        if not sym_list:
+            return {}
+        placeholders = ",".join("?" for _ in sym_list)
+        rows = conn.execute(
+            f"SELECT symbol, name, sector, industry, active FROM tickers WHERE symbol IN ({placeholders});",
+            sym_list,
+        ).fetchall()
+    else:
+        rows = conn.execute(
+            "SELECT symbol, name, sector, industry, active FROM tickers WHERE active = 1;"
+        ).fetchall()
+
+    return {
+        r[0]: {
+            "symbol": r[0],
+            "name": r[1],
+            "sector": r[2],
+            "industry": r[3],
+            "active": r[4],
+        }
+        for r in rows
+    }
+
+
+def insert_signals(conn: sqlite3.Connection, signals: Iterable[dict[str, Any]]) -> int:
+    """Append generated signals into signals_log (immutable audit trail)."""
+    data = [
+        (
+            s["created_at"],
+            s["symbol"],
+            s["horizon"],
+            s.get("score"),
+            s.get("regime"),
+            s.get("entry_price"),
+            s.get("exit_date"),
+            s.get("exit_price"),
+            s.get("return_pct"),
+            s.get("rationale"),
+        )
+        for s in signals
+        if s.get("created_at") and s.get("symbol") and s.get("horizon")
+    ]
+    if not data:
+        return 0
+
+    conn.executemany(
+        """
+        INSERT INTO signals_log (
+            created_at, symbol, horizon, score, regime,
+            entry_price, exit_date, exit_price, return_pct, rationale
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+        """,
+        data,
+    )
+    conn.commit()
+    return len(data)

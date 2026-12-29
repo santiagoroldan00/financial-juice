@@ -81,6 +81,9 @@ def ingest_news_and_earnings(
                 label=f"FinnhubNews({symbol})",
             )
         except Exception as exc:
+            if "401" in str(exc) or "Invalid API key" in str(exc):
+                logger.error("Finnhub API key rejected (401); stopping Finnhub ingestion. Check FINNHUB_API_KEY in .env.")
+                break
             logger.warning("Finnhub news failed for %s: %s", symbol, exc)
             articles = []
 
@@ -119,6 +122,9 @@ def ingest_news_and_earnings(
                 label=f"FinnhubEarnings({symbol})",
             )
         except Exception as exc:
+            if "401" in str(exc) or "Invalid API key" in str(exc):
+                logger.error("Finnhub API key rejected (401); stopping Finnhub ingestion. Check FINNHUB_API_KEY in .env.")
+                break
             logger.warning("Finnhub earnings failed for %s: %s", symbol, exc)
             cal_resp = {}
 
