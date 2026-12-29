@@ -127,12 +127,21 @@ def upsert_macro_series(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]
     return len(data)
 
 
-def get_latest_fundamental_filing_date(conn: sqlite3.Connection, symbol: str) -> str | None:
-    """Return the latest SEC filing_date stored for a symbol."""
-    row = conn.execute(
-        "SELECT MAX(filing_date) FROM fundamentals WHERE symbol = ?;",
-        (symbol,),
-    ).fetchone()
+def get_latest_fundamental_filing_date(
+    conn: sqlite3.Connection,
+    symbol: str,
+    form: str | None = None,
+    require_fcf: bool = False,
+) -> str | None:
+    """Return the latest SEC filing_date stored for a symbol (optionally filtered by form)."""
+    sql = "SELECT MAX(filing_date) FROM fundamentals WHERE symbol = ?"
+    params: list[Any] = [symbol]
+    if form is not None:
+        sql += " AND form = ?"
+        params.append(form)
+    if require_fcf:
+        sql += " AND fcf IS NOT NULL"
+    row = conn.execute(sql + ";", params).fetchone()
     return row[0] if row and row[0] else None
 
 
@@ -143,12 +152,17 @@ def upsert_fundamentals(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]
             r["symbol"],
             r["filing_date"],
             r["period_end"],
+            r.get("form"),
             r.get("revenue"),
+            r.get("operating_income"),
             r.get("net_income"),
             r.get("fcf"),
             r.get("total_debt"),
             r.get("cash"),
             r.get("ebitda"),
+            r.get("equity"),
+            r.get("shares_outstanding"),
+            r.get("eps"),
             r.get("roe"),
             r.get("roic"),
             r.get("pe_ratio"),
@@ -162,17 +176,23 @@ def upsert_fundamentals(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]
     conn.executemany(
         """
         INSERT INTO fundamentals (
-            symbol, filing_date, period_end, revenue, net_income, fcf,
-            total_debt, cash, ebitda, roe, roic, pe_ratio
+            symbol, filing_date, period_end, form, revenue, operating_income,
+            net_income, fcf, total_debt, cash, ebitda, equity,
+            shares_outstanding, eps, roe, roic, pe_ratio
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(symbol, filing_date, period_end) DO UPDATE SET
+            form = COALESCE(excluded.form, fundamentals.form),
             revenue = COALESCE(excluded.revenue, fundamentals.revenue),
+            operating_income = COALESCE(excluded.operating_income, fundamentals.operating_income),
             net_income = COALESCE(excluded.net_income, fundamentals.net_income),
             fcf = COALESCE(excluded.fcf, fundamentals.fcf),
             total_debt = COALESCE(excluded.total_debt, fundamentals.total_debt),
             cash = COALESCE(excluded.cash, fundamentals.cash),
             ebitda = COALESCE(excluded.ebitda, fundamentals.ebitda),
+            equity = COALESCE(excluded.equity, fundamentals.equity),
+            shares_outstanding = COALESCE(excluded.shares_outstanding, fundamentals.shares_outstanding),
+            eps = COALESCE(excluded.eps, fundamentals.eps),
             roe = COALESCE(excluded.roe, fundamentals.roe),
             roic = COALESCE(excluded.roic, fundamentals.roic),
             pe_ratio = COALESCE(excluded.pe_ratio, fundamentals.pe_ratio);
@@ -273,11 +293,15 @@ def get_table_counts(conn: sqlite3.Connection) -> dict[str, int]:
         "news_events",
         "earnings_calendar",
         "signals_log",
+        "valuations",
     )
     counts: dict[str, int] = {}
     for table in tables:
-        row = conn.execute(f"SELECT COUNT(*) FROM {table};").fetchone()
-        counts[table] = int(row[0]) if row else 0
+        try:
+            row = conn.execute(f"SELECT COUNT(*) FROM {table};").fetchone()
+            counts[table] = int(row[0]) if row else 0
+        except sqlite3.OperationalError:
+            counts[table] = 0
     return counts
 
 
@@ -332,35 +356,99 @@ def get_fundamentals_as_of(
     conn: sqlite3.Connection,
     symbol: str,
     as_of_date: str,
+    form: str | None = None,
 ) -> list[dict[str, Any]]:
     """Return fundamentals strictly with filing_date <= as_of_date (no look-ahead bias)."""
-    rows = conn.execute(
-        """
-        SELECT symbol, filing_date, period_end, revenue, net_income, fcf,
-               total_debt, cash, ebitda, roe, roic, pe_ratio
+    sql = """
+        SELECT symbol, filing_date, period_end, form, revenue, operating_income,
+               net_income, fcf, total_debt, cash, ebitda, equity,
+               shares_outstanding, eps, roe, roic, pe_ratio
         FROM fundamentals
         WHERE symbol = ? AND filing_date <= ?
-        ORDER BY period_end DESC, filing_date DESC;
-        """,
-        (symbol, as_of_date),
-    ).fetchall()
+    """
+    params: list[Any] = [symbol, as_of_date]
+    if form is not None:
+        sql += " AND form = ?"
+        params.append(form)
+    sql += " ORDER BY period_end DESC, filing_date DESC;"
+
+    rows = conn.execute(sql, params).fetchall()
     return [
         {
             "symbol": r[0],
             "filing_date": r[1],
             "period_end": r[2],
-            "revenue": r[3],
-            "net_income": r[4],
-            "fcf": r[5],
-            "total_debt": r[6],
-            "cash": r[7],
-            "ebitda": r[8],
-            "roe": r[9],
-            "roic": r[10],
-            "pe_ratio": r[11],
+            "form": r[3],
+            "revenue": r[4],
+            "operating_income": r[5],
+            "net_income": r[6],
+            "fcf": r[7],
+            "total_debt": r[8],
+            "cash": r[9],
+            "ebitda": r[10],
+            "equity": r[11],
+            "shares_outstanding": r[12],
+            "eps": r[13],
+            "roe": r[14],
+            "roic": r[15],
+            "pe_ratio": r[16],
         }
         for r in rows
     ]
+
+
+def get_annual_fundamentals_as_of(
+    conn: sqlite3.Connection,
+    symbol: str,
+    as_of_date: str,
+) -> list[dict[str, Any]]:
+    """Return strictly annual (10-K) fundamentals with filing_date <= as_of_date, deduplicated by period_end.
+
+    Never mixes quarterly (10-Q) rows with annual (10-K) rows.
+    If legacy rows exist with `form IS NULL`, separates annual from quarterly rows by
+    detecting full-year revenue scale (>= 2.2x median quarterly revenue) when mixed rows exist.
+    """
+    all_rows = get_fundamentals_as_of(conn, symbol, as_of_date)
+    if not all_rows:
+        return []
+
+    annual_forms = {"10-K", "10-K/A", "20-F", "40-F"}
+    explicit_annual = [
+        r for r in all_rows if (r.get("form") or "").upper() in annual_forms
+    ]
+    if explicit_annual:
+        candidates = explicit_annual
+    else:
+        # Legacy DB rows where form IS NULL: exclude explicitly tagged 10-Q and detect 10-K scale
+        untagged = [
+            r for r in all_rows if not r.get("form")
+        ]
+        revs = sorted(
+            float(r["revenue"])
+            for r in untagged
+            if r.get("revenue") is not None and float(r["revenue"]) > 0
+        )
+        if len(revs) >= 4 and revs[-1] >= 2.2 * revs[len(revs) // 2]:
+            threshold = 2.2 * revs[len(revs) // 2]
+            candidates = [
+                r
+                for r in untagged
+                if r.get("revenue") is not None and float(r["revenue"]) >= threshold
+            ]
+        else:
+            candidates = untagged
+
+    seen_years: set[str] = set()
+    unique_annual: list[dict[str, Any]] = []
+    for rec in candidates:
+        pe = rec.get("period_end")
+        if not pe:
+            continue
+        if pe not in seen_years:
+            seen_years.add(pe)
+            unique_annual.append(rec)
+    unique_annual.sort(key=lambda r: r["period_end"], reverse=True)
+    return unique_annual
 
 
 def get_upcoming_earnings(
@@ -668,3 +756,153 @@ def close_open_signals(
         closed += 1
     conn.commit()
     return closed
+
+
+def upsert_valuations(conn: sqlite3.Connection, rows: Iterable[dict[str, Any]]) -> int:
+    """Insert or update Fair Value, Financial Health, and Analyst Target snapshots."""
+    data = [
+        (
+            r["symbol"],
+            r["as_of_date"],
+            r.get("current_price"),
+            r.get("fv_dcf"),
+            r.get("fv_pe"),
+            r.get("fv_ev_ebitda"),
+            r.get("fv_graham_fcf"),
+            r.get("fair_value"),
+            r.get("fair_value_upside_pct"),
+            r.get("health_score"),
+            r.get("health_label"),
+            r.get("pillar_profitability"),
+            r.get("pillar_growth"),
+            r.get("pillar_fcf"),
+            r.get("pillar_solvency"),
+            r.get("roic_pct"),
+            r.get("op_margin_pct"),
+            r.get("rev_cagr_pct"),
+            r.get("fcf_cagr_pct"),
+            r.get("fcf_margin_pct"),
+            r.get("net_debt_to_ebitda"),
+            r.get("pe_ratio"),
+            r.get("ev_to_ebitda"),
+            r.get("analyst_target_mean"),
+            r.get("analyst_target_low"),
+            r.get("analyst_target_high"),
+            r.get("analyst_count"),
+            r.get("analyst_upside_pct"),
+            r["updated_at"],
+        )
+        for r in rows
+        if r.get("symbol") and r.get("as_of_date")
+    ]
+    if not data:
+        return 0
+
+    conn.executemany(
+        """
+        INSERT INTO valuations (
+            symbol, as_of_date, current_price,
+            fv_dcf, fv_pe, fv_ev_ebitda, fv_graham_fcf,
+            fair_value, fair_value_upside_pct,
+            health_score, health_label,
+            pillar_profitability, pillar_growth, pillar_fcf, pillar_solvency,
+            roic_pct, op_margin_pct, rev_cagr_pct, fcf_cagr_pct, fcf_margin_pct,
+            net_debt_to_ebitda, pe_ratio, ev_to_ebitda,
+            analyst_target_mean, analyst_target_low, analyst_target_high,
+            analyst_count, analyst_upside_pct, updated_at
+        )
+        VALUES (
+            ?, ?, ?,
+            ?, ?, ?, ?,
+            ?, ?,
+            ?, ?,
+            ?, ?, ?, ?,
+            ?, ?, ?, ?, ?,
+            ?, ?, ?,
+            ?, ?, ?,
+            ?, ?, ?
+        )
+        ON CONFLICT(symbol, as_of_date) DO UPDATE SET
+            current_price = excluded.current_price,
+            fv_dcf = excluded.fv_dcf,
+            fv_pe = excluded.fv_pe,
+            fv_ev_ebitda = excluded.fv_ev_ebitda,
+            fv_graham_fcf = excluded.fv_graham_fcf,
+            fair_value = excluded.fair_value,
+            fair_value_upside_pct = excluded.fair_value_upside_pct,
+            health_score = excluded.health_score,
+            health_label = excluded.health_label,
+            pillar_profitability = excluded.pillar_profitability,
+            pillar_growth = excluded.pillar_growth,
+            pillar_fcf = excluded.pillar_fcf,
+            pillar_solvency = excluded.pillar_solvency,
+            roic_pct = excluded.roic_pct,
+            op_margin_pct = excluded.op_margin_pct,
+            rev_cagr_pct = excluded.rev_cagr_pct,
+            fcf_cagr_pct = excluded.fcf_cagr_pct,
+            fcf_margin_pct = excluded.fcf_margin_pct,
+            net_debt_to_ebitda = excluded.net_debt_to_ebitda,
+            pe_ratio = excluded.pe_ratio,
+            ev_to_ebitda = excluded.ev_to_ebitda,
+            analyst_target_mean = COALESCE(excluded.analyst_target_mean, valuations.analyst_target_mean),
+            analyst_target_low = COALESCE(excluded.analyst_target_low, valuations.analyst_target_low),
+            analyst_target_high = COALESCE(excluded.analyst_target_high, valuations.analyst_target_high),
+            analyst_count = COALESCE(excluded.analyst_count, valuations.analyst_count),
+            analyst_upside_pct = COALESCE(excluded.analyst_upside_pct, valuations.analyst_upside_pct),
+            updated_at = excluded.updated_at;
+        """,
+        data,
+    )
+    conn.commit()
+    return len(data)
+
+
+def get_latest_valuations(
+    conn: sqlite3.Connection,
+    symbols: Iterable[str] | None = None,
+    as_of_date: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return the most recent valuation snapshot per symbol (optionally <= as_of_date)."""
+    date_filter = "WHERE as_of_date <= ?" if as_of_date else ""
+    params: list[Any] = [as_of_date] if as_of_date else []
+
+    sql = f"""
+        SELECT v.symbol, v.as_of_date, v.current_price,
+               v.fv_dcf, v.fv_pe, v.fv_ev_ebitda, v.fv_graham_fcf,
+               v.fair_value, v.fair_value_upside_pct,
+               v.health_score, v.health_label,
+               v.pillar_profitability, v.pillar_growth, v.pillar_fcf, v.pillar_solvency,
+               v.roic_pct, v.op_margin_pct, v.rev_cagr_pct, v.fcf_cagr_pct, v.fcf_margin_pct,
+               v.net_debt_to_ebitda, v.pe_ratio, v.ev_to_ebitda,
+               v.analyst_target_mean, v.analyst_target_low, v.analyst_target_high,
+               v.analyst_count, v.analyst_upside_pct, v.updated_at
+        FROM valuations v
+        INNER JOIN (
+            SELECT symbol, MAX(as_of_date) AS max_date
+            FROM valuations
+            {date_filter}
+            GROUP BY symbol
+        ) latest ON v.symbol = latest.symbol AND v.as_of_date = latest.max_date
+    """
+    if symbols is not None:
+        sym_list = list(symbols)
+        if not sym_list:
+            return []
+        placeholders = ",".join("?" for _ in sym_list)
+        sql += f" WHERE v.symbol IN ({placeholders})"
+        params.extend(sym_list)
+    sql += " ORDER BY v.symbol ASC;"
+
+    rows = conn.execute(sql, params).fetchall()
+    cols = (
+        "symbol", "as_of_date", "current_price",
+        "fv_dcf", "fv_pe", "fv_ev_ebitda", "fv_graham_fcf",
+        "fair_value", "fair_value_upside_pct",
+        "health_score", "health_label",
+        "pillar_profitability", "pillar_growth", "pillar_fcf", "pillar_solvency",
+        "roic_pct", "op_margin_pct", "rev_cagr_pct", "fcf_cagr_pct", "fcf_margin_pct",
+        "net_debt_to_ebitda", "pe_ratio", "ev_to_ebitda",
+        "analyst_target_mean", "analyst_target_low", "analyst_target_high",
+        "analyst_count", "analyst_upside_pct", "updated_at",
+    )
+    return [dict(zip(cols, r)) for r in rows]

@@ -11,7 +11,7 @@ from datetime import date
 from typing import Any, Iterable
 
 from src.db.repository import (
-    get_fundamentals_as_of,
+    get_annual_fundamentals_as_of,
     get_prices_for_symbol,
     get_ticker_metadata,
 )
@@ -76,8 +76,7 @@ def score_long_term(
     sector_pe_values: dict[str, list[float]] = {}
 
     for symbol in sym_list:
-        filings = get_fundamentals_as_of(conn, symbol, effective_date)
-        periods = _dedupe_by_period(filings)
+        periods = get_annual_fundamentals_as_of(conn, symbol, effective_date)
         if not periods:
             continue
 

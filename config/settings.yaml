@@ -96,6 +96,27 @@ models:
       growth: 0.30
       valuation_health: 0.30
 
+valuation:
+  dcf:
+    projection_years: 5
+    discount_rate: 0.095
+    terminal_growth_rate: 0.03
+    min_growth_rate: 0.03
+    max_growth_rate: 0.18
+  pe_target:
+    default_sector_pe: 24.0
+    min_target_pe: 12.0
+    max_target_pe: 32.0
+  ev_ebitda:
+    default_sector_ev_ebitda: 16.0
+    min_target_ev_ebitda: 8.0
+    max_target_ev_ebitda: 24.0
+  graham_fcf:
+    base_fcf_multiple: 15.0
+    growth_multiplier: 0.8
+    min_fcf_multiple: 12.0
+    max_fcf_multiple: 28.0
+
 backtest:
   slippage_bps: 10
   rebalance_frequency: "monthly"

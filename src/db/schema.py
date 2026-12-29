@@ -39,12 +39,17 @@ TABLES_SQL: tuple[str, ...] = (
         symbol TEXT NOT NULL,
         filing_date TEXT NOT NULL,
         period_end TEXT NOT NULL,
+        form TEXT,
         revenue REAL,
+        operating_income REAL,
         net_income REAL,
         fcf REAL,
         total_debt REAL,
         cash REAL,
         ebitda REAL,
+        equity REAL,
+        shares_outstanding REAL,
+        eps REAL,
         roe REAL,
         roic REAL,
         pe_ratio REAL,
@@ -112,6 +117,40 @@ TABLES_SQL: tuple[str, ...] = (
         PRIMARY KEY (symbol, as_of_date, horizon)
     );
     """,
+    """
+    CREATE TABLE IF NOT EXISTS valuations (
+        symbol TEXT NOT NULL,
+        as_of_date TEXT NOT NULL,
+        current_price REAL,
+        fv_dcf REAL,
+        fv_pe REAL,
+        fv_ev_ebitda REAL,
+        fv_graham_fcf REAL,
+        fair_value REAL,
+        fair_value_upside_pct REAL,
+        health_score REAL,
+        health_label TEXT,
+        pillar_profitability REAL,
+        pillar_growth REAL,
+        pillar_fcf REAL,
+        pillar_solvency REAL,
+        roic_pct REAL,
+        op_margin_pct REAL,
+        rev_cagr_pct REAL,
+        fcf_cagr_pct REAL,
+        fcf_margin_pct REAL,
+        net_debt_to_ebitda REAL,
+        pe_ratio REAL,
+        ev_to_ebitda REAL,
+        analyst_target_mean REAL,
+        analyst_target_low REAL,
+        analyst_target_high REAL,
+        analyst_count INTEGER,
+        analyst_upside_pct REAL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (symbol, as_of_date)
+    );
+    """,
 )
 
 INDEXES_SQL: tuple[str, ...] = (
@@ -123,6 +162,15 @@ INDEXES_SQL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_signals_log_horizon_created ON signals_log (horizon, created_at);",
     "CREATE INDEX IF NOT EXISTS idx_earnings_calendar_symbol_date ON earnings_calendar (symbol, report_date);",
     "CREATE INDEX IF NOT EXISTS idx_ai_explanations_date_horizon ON ai_explanations (as_of_date, horizon);",
+    "CREATE INDEX IF NOT EXISTS idx_valuations_date_symbol ON valuations (as_of_date, symbol);",
+)
+
+FUNDAMENTALS_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (
+    ("form", "TEXT"),
+    ("operating_income", "REAL"),
+    ("equity", "REAL"),
+    ("shares_outstanding", "REAL"),
+    ("eps", "REAL"),
 )
 
 
@@ -152,11 +200,19 @@ def get_connection(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
 
 
 def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> Path:
-    """Create all database tables and indexes if they do not exist."""
+    """Create all database tables, run lightweight column migrations, and create indexes."""
     path = Path(db_path)
     with get_connection(path) as conn:
         for ddl in TABLES_SQL:
             conn.execute(ddl)
+
+        existing_cols = {
+            row[1] for row in conn.execute("PRAGMA table_info(fundamentals);").fetchall()
+        }
+        for col_name, col_type in FUNDAMENTALS_MIGRATION_COLUMNS:
+            if col_name not in existing_cols:
+                conn.execute(f"ALTER TABLE fundamentals ADD COLUMN {col_name} {col_type};")
+
         for idx in INDEXES_SQL:
             conn.execute(idx)
         conn.commit()
