@@ -1,0 +1,165 @@
+"""SQLite schema definition and database initialization utilities."""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+DEFAULT_CONFIG_PATH = Path("config/settings.yaml")
+DEFAULT_DB_PATH = Path("data/market_data.db")
+
+TABLES_SQL: tuple[str, ...] = (
+    """
+    CREATE TABLE IF NOT EXISTS tickers (
+        symbol TEXT PRIMARY KEY,
+        name TEXT,
+        sector TEXT,
+        industry TEXT,
+        active INTEGER NOT NULL DEFAULT 1
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS daily_prices (
+        symbol TEXT NOT NULL,
+        date TEXT NOT NULL,
+        open REAL,
+        high REAL,
+        low REAL,
+        close REAL,
+        adj_close REAL,
+        volume REAL,
+        PRIMARY KEY (symbol, date)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS fundamentals (
+        symbol TEXT NOT NULL,
+        filing_date TEXT NOT NULL,
+        period_end TEXT NOT NULL,
+        revenue REAL,
+        net_income REAL,
+        fcf REAL,
+        total_debt REAL,
+        cash REAL,
+        ebitda REAL,
+        roe REAL,
+        roic REAL,
+        pe_ratio REAL,
+        PRIMARY KEY (symbol, filing_date, period_end)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS macro_series (
+        series_id TEXT NOT NULL,
+        date TEXT NOT NULL,
+        value REAL,
+        PRIMARY KEY (series_id, date)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS news_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        symbol TEXT NOT NULL,
+        published_at TEXT NOT NULL,
+        headline TEXT NOT NULL,
+        summary TEXT,
+        source TEXT,
+        url TEXT,
+        UNIQUE (symbol, published_at, headline)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS signals_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        created_at TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        horizon TEXT NOT NULL,
+        score REAL,
+        regime TEXT,
+        entry_price REAL,
+        exit_date TEXT,
+        exit_price REAL,
+        return_pct REAL,
+        rationale TEXT
+    );
+    """,
+)
+
+INDEXES_SQL: tuple[str, ...] = (
+    "CREATE INDEX IF NOT EXISTS idx_daily_prices_symbol_date ON daily_prices (symbol, date);",
+    "CREATE INDEX IF NOT EXISTS idx_fundamentals_symbol_filing ON fundamentals (symbol, filing_date);",
+    "CREATE INDEX IF NOT EXISTS idx_macro_series_id_date ON macro_series (series_id, date);",
+    "CREATE INDEX IF NOT EXISTS idx_news_events_symbol_published ON news_events (symbol, published_at);",
+    "CREATE INDEX IF NOT EXISTS idx_signals_log_symbol_created ON signals_log (symbol, created_at);",
+    "CREATE INDEX IF NOT EXISTS idx_signals_log_horizon_created ON signals_log (horizon, created_at);",
+)
+
+
+def load_config(config_path: str | Path = DEFAULT_CONFIG_PATH) -> dict[str, Any]:
+    """Load and validate the YAML configuration file."""
+    path = Path(config_path)
+    if not path.exists():
+        raise FileNotFoundError(f"Configuration file not found: {path}")
+
+    with path.open("r", encoding="utf-8") as fh:
+        config = yaml.safe_load(fh)
+
+    if not isinstance(config, dict) or "database" not in config or "universe" not in config:
+        raise ValueError(f"Invalid configuration structure in {path}")
+
+    return config
+
+
+def get_connection(db_path: str | Path = DEFAULT_DB_PATH) -> sqlite3.Connection:
+    """Open a SQLite connection ensuring the parent directory exists."""
+    path = Path(db_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA foreign_keys = ON;")
+    conn.execute("PRAGMA journal_mode = WAL;")
+    return conn
+
+
+def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> Path:
+    """Create all database tables and indexes if they do not exist."""
+    path = Path(db_path)
+    with get_connection(path) as conn:
+        for ddl in TABLES_SQL:
+            conn.execute(ddl)
+        for idx in INDEXES_SQL:
+            conn.execute(idx)
+        conn.commit()
+    return path
+
+
+def main() -> None:
+    """Load configuration, initialize SQLite database, and report created objects."""
+    config = load_config(DEFAULT_CONFIG_PATH)
+    db_path = config["database"]["path"]
+    initialized_path = init_db(db_path)
+
+    with get_connection(initialized_path) as conn:
+        tables = [
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name;"
+            ).fetchall()
+        ]
+        indexes = [
+            row[0]
+            for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' AND name NOT LIKE 'sqlite_%' ORDER BY name;"
+            ).fetchall()
+        ]
+
+    print(f"Config loaded: {len(config['universe'].get('initial_tickers', []))} initial tickers")
+    print(f"Database initialized at: {initialized_path}")
+    print(f"Tables ({len(tables)}): {', '.join(tables)}")
+    print(f"Indexes ({len(indexes)}): {', '.join(indexes)}")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,102 @@
+database:
+  path: "data/market_data.db"
+
+universe:
+  benchmark: "SPY"
+  volatility_symbol: "^VIX"
+  include_sp500: true
+  include_nasdaq100: true
+  # Top 50 tickers líquidos iniciales para pruebas rápidas (escalable a S&P 500 / Nasdaq 100)
+  initial_tickers:
+    - AAPL
+    - MSFT
+    - NVDA
+    - AMZN
+    - GOOGL
+    - META
+    - BRK-B
+    - LLY
+    - AVGO
+    - JPM
+    - TSLA
+    - UNH
+    - XOM
+    - V
+    - MA
+    - PG
+    - JNJ
+    - HD
+    - COST
+    - ABBV
+    - MRK
+    - CVX
+    - CRM
+    - AMD
+    - NFLX
+    - PEP
+    - KO
+    - WMT
+    - BAC
+    - TMO
+    - ADBE
+    - CSCO
+    - ACN
+    - MCD
+    - LIN
+    - ABT
+    - DHR
+    - ORCL
+    - DIS
+    - WFC
+    - INTU
+    - TXN
+    - QCOM
+    - PM
+    - CAT
+    - GE
+    - AMAT
+    - NOW
+    - IBM
+    - GS
+
+ingestion:
+  prices_lookback_years: 10
+  macro_series:
+    - FEDFUNDS
+    - T10Y2Y
+    - CPIAUCSL
+    - BAMLH0A0HYM2
+    - VIXCLS
+  rate_limits:
+    sec_edgar_rps: 10
+    finnhub_rpm: 60
+    tiingo_rps: 5
+    fred_rps: 5
+  retry:
+    max_attempts: 3
+    backoff_seconds: 2.0
+
+models:
+  top_n: 10
+  macro_regime:
+    sma_period: 200
+    vix_low: 15.0
+    vix_high: 25.0
+  short_term:
+    sma_periods: [20, 50, 200]
+    rsi_period: 14
+    atr_period: 14
+    volume_avg_days: 20
+    earnings_alert_days: 7
+  medium_term:
+    rs_windows_days: [21, 63, 126]
+  long_term:
+    weights:
+      quality: 0.40
+      growth: 0.30
+      valuation_health: 0.30
+
+backtest:
+  slippage_bps: 10
+  rebalance_frequency: "monthly"
+  risk_off_cash_pct: 0.50
