@@ -98,6 +98,20 @@ TABLES_SQL: tuple[str, ...] = (
         PRIMARY KEY (symbol, report_date)
     );
     """,
+    """
+    CREATE TABLE IF NOT EXISTS ai_explanations (
+        symbol TEXT NOT NULL,
+        as_of_date TEXT NOT NULL,
+        horizon TEXT NOT NULL,
+        resumen_tesis TEXT NOT NULL,
+        catalizadores_json TEXT NOT NULL,
+        banderas_rojas_json TEXT NOT NULL,
+        nivel_conviccion_cualitativa TEXT NOT NULL,
+        raw_json TEXT,
+        created_at TEXT NOT NULL,
+        PRIMARY KEY (symbol, as_of_date, horizon)
+    );
+    """,
 )
 
 INDEXES_SQL: tuple[str, ...] = (
@@ -108,6 +122,7 @@ INDEXES_SQL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_signals_log_symbol_created ON signals_log (symbol, created_at);",
     "CREATE INDEX IF NOT EXISTS idx_signals_log_horizon_created ON signals_log (horizon, created_at);",
     "CREATE INDEX IF NOT EXISTS idx_earnings_calendar_symbol_date ON earnings_calendar (symbol, report_date);",
+    "CREATE INDEX IF NOT EXISTS idx_ai_explanations_date_horizon ON ai_explanations (as_of_date, horizon);",
 )
 
 

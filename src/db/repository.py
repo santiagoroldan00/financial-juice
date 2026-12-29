@@ -459,3 +459,104 @@ def insert_signals(conn: sqlite3.Connection, signals: Iterable[dict[str, Any]]) 
     )
     conn.commit()
     return len(data)
+
+
+def get_recent_news(
+    conn: sqlite3.Connection,
+    symbol: str,
+    limit: int = 10,
+    end_date: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return the latest N news headlines for a symbol from SQLite."""
+    sql = (
+        "SELECT symbol, published_at, headline, summary, source, url "
+        "FROM news_events WHERE symbol = ?"
+    )
+    params: list[Any] = [symbol]
+    if end_date is not None:
+        sql += " AND substr(published_at, 1, 10) <= ?"
+        params.append(end_date)
+    sql += " ORDER BY published_at DESC LIMIT ?;"
+    params.append(int(limit))
+    rows = conn.execute(sql, params).fetchall()
+    return [
+        {
+            "symbol": r[0],
+            "published_at": r[1],
+            "headline": r[2],
+            "summary": r[3],
+            "source": r[4],
+            "url": r[5],
+        }
+        for r in rows
+    ]
+
+
+def get_cached_explanation(
+    conn: sqlite3.Connection,
+    symbol: str,
+    as_of_date: str,
+    horizon: str,
+) -> dict[str, Any] | None:
+    """Return cached AI explanation for (symbol, as_of_date, horizon) if present."""
+    import json
+
+    row = conn.execute(
+        """
+        SELECT symbol, as_of_date, horizon, resumen_tesis,
+               catalizadores_json, banderas_rojas_json,
+               nivel_conviccion_cualitativa, created_at
+        FROM ai_explanations
+        WHERE symbol = ? AND as_of_date = ? AND horizon = ?;
+        """,
+        (symbol, as_of_date, horizon),
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "symbol": row[0],
+        "as_of_date": row[1],
+        "horizon": row[2],
+        "resumen_tesis": row[3],
+        "catalizadores": json.loads(row[4]),
+        "banderas_rojas": json.loads(row[5]),
+        "nivel_conviccion_cualitativa": row[6],
+        "created_at": row[7],
+        "cached": True,
+    }
+
+
+def upsert_ai_explanation(conn: sqlite3.Connection, record: dict[str, Any]) -> int:
+    """Persist an AI explanation in SQLite cache."""
+    import json
+
+    conn.execute(
+        """
+        INSERT INTO ai_explanations (
+            symbol, as_of_date, horizon, resumen_tesis,
+            catalizadores_json, banderas_rojas_json,
+            nivel_conviccion_cualitativa, raw_json, created_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(symbol, as_of_date, horizon) DO UPDATE SET
+            resumen_tesis = excluded.resumen_tesis,
+            catalizadores_json = excluded.catalizadores_json,
+            banderas_rojas_json = excluded.banderas_rojas_json,
+            nivel_conviccion_cualitativa = excluded.nivel_conviccion_cualitativa,
+            raw_json = excluded.raw_json,
+            created_at = excluded.created_at;
+        """,
+        (
+            record["symbol"],
+            record["as_of_date"],
+            record["horizon"],
+            record["resumen_tesis"],
+            json.dumps(record["catalizadores"], ensure_ascii=False),
+            json.dumps(record["banderas_rojas"], ensure_ascii=False),
+            record["nivel_conviccion_cualitativa"],
+            record.get("raw_json"),
+            record["created_at"],
+        ),
+    )
+    conn.commit()
+    return 1
