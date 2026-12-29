@@ -11,6 +11,7 @@ import logging
 import sys
 from pathlib import Path
 
+from src.alerts.notifier import format_pipeline_summary, send_telegram_message
 from src.db.repository import get_active_tickers, get_table_counts
 from src.db.schema import DEFAULT_CONFIG_PATH, get_connection, init_db, load_config
 from src.ingestion.fundamentals import ingest_fundamentals
@@ -19,6 +20,7 @@ from src.ingestion.news import ingest_news_and_earnings
 from src.ingestion.prices import ingest_prices
 from src.ingestion.rate_limiter import load_env_file
 from src.ingestion.universe import normalize_symbol, sync_universe
+from src.models.scorer import run_scoring_pipeline
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
@@ -53,6 +55,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--skip-macro", action="store_true")
     parser.add_argument("--skip-fundamentals", action="store_true")
     parser.add_argument("--skip-news", action="store_true")
+    parser.add_argument(
+        "--run-scoring",
+        action="store_true",
+        help="Run multi-horizon scoring after ingestion.",
+    )
+    parser.add_argument(
+        "--save-signals",
+        action="store_true",
+        help="Save generated Top-N signals to signals_log (requires --run-scoring).",
+    )
+    parser.add_argument(
+        "--notify",
+        action="store_true",
+        help="Send summary via Telegram if configured.",
+    )
     parser.add_argument(
         "--log-level",
         default="INFO",
@@ -126,6 +143,25 @@ def main(argv: list[str] | None = None) -> int:
 
         counts = get_table_counts(conn)
         logger.info("SQLite row counts: %s", counts)
+
+        if args.run_scoring:
+            scoring = run_scoring_pipeline(
+                conn,
+                config,
+                save_signals=args.save_signals,
+            )
+            logger.info(
+                "Scoring completed: Macro=%s, signals_saved=%d",
+                scoring["macro_regime"]["regime"],
+                scoring["signals_saved"],
+            )
+            if args.notify:
+                msg = format_pipeline_summary(
+                    "Actualización Diaria",
+                    scoring["macro_regime"],
+                    {"Corto Plazo": scoring["short_term"]},
+                )
+                send_telegram_message(msg)
 
     return 0
 

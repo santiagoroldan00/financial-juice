@@ -49,7 +49,7 @@ class Phase4ExplainerTests(unittest.TestCase):
             }
         )
         mock_resp = MagicMock()
-        mock_resp.raise_for_status.return_value = None
+        mock_resp.ok = True
         mock_resp.json.return_value = {
             "candidates": [{"content": {"parts": [{"text": valid_json}]}}]
         }

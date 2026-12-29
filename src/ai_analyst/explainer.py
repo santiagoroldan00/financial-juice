@@ -27,7 +27,7 @@ from src.db.repository import (
     upsert_ai_explanation,
 )
 from src.db.schema import DEFAULT_CONFIG_PATH, get_connection, init_db, load_config
-from src.ingestion.rate_limiter import get_env_var, load_env_file
+from src.ingestion.rate_limiter import RateLimiter, get_env_var, load_env_file
 from src.models.scorer import run_scoring_pipeline
 
 logger = logging.getLogger(__name__)
@@ -145,10 +145,13 @@ def _call_llm(prompt: str, api_key: str, timeout_s: float = 12.0) -> dict[str, A
     """Call Gemini or OpenAI-compatible API and return validated JSON."""
     provider = (os.getenv("LLM_PROVIDER") or "").strip().lower()
     if not provider:
-        provider = "gemini" if api_key.startswith("AIza") else "openai"
+        if api_key.startswith("sk-"):
+            provider = "openai"
+        else:
+            provider = "gemini"
 
     if provider == "gemini":
-        model = os.getenv("LLM_MODEL", "gemini-2.0-flash")
+        model = os.getenv("LLM_MODEL", "gemini-3.5-flash-lite")
         url = (
             f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             f"?key={api_key}"
@@ -161,7 +164,8 @@ def _call_llm(prompt: str, api_key: str, timeout_s: float = 12.0) -> dict[str, A
             },
         }
         resp = requests.post(url, json=payload, timeout=timeout_s)
-        resp.raise_for_status()
+        if not resp.ok:
+            raise RuntimeError(f"Gemini HTTP {resp.status_code}: {resp.text[:300]}")
         body = resp.json()
         text = body["candidates"][0]["content"]["parts"][0]["text"]
         return _validate_ai_payload(text)
@@ -180,7 +184,8 @@ def _call_llm(prompt: str, api_key: str, timeout_s: float = 12.0) -> dict[str, A
         },
         timeout=timeout_s,
     )
-    resp.raise_for_status()
+    if not resp.ok:
+        raise RuntimeError(f"OpenAI HTTP {resp.status_code}: {resp.text[:300]}")
     body = resp.json()
     text = body["choices"][0]["message"]["content"]
     return _validate_ai_payload(text)
@@ -252,18 +257,28 @@ def explain_top_picks(
                     **_fallback_explanation(sym, horizon, pick, headlines, "LLM_API_KEY no configurada"),
                 }
         else:
+            llm_rpm = float(os.getenv("LLM_RPM", "12"))
+            llm_limiter = RateLimiter(max(llm_rpm / 60.0, 0.05))
+
             def _worker(pick: dict[str, Any], headlines: list[dict[str, Any]]) -> tuple[str, dict[str, Any], bool]:
                 sym = pick["symbol"]
                 sec_excerpts = _extract_sec_excerpts(sym) if include_sec_excerpts else {}
                 prompt = _build_prompt(sym, horizon, pick, headlines, sec_excerpts)
-                try:
-                    parsed = _call_llm(prompt, api_key)
-                    return sym, parsed, True
-                except Exception as exc:
-                    logger.warning("LLM call failed for %s: %s", sym, exc)
-                    return sym, _fallback_explanation(sym, horizon, pick, headlines, "error de red/API"), False
+                for attempt in range(2):
+                    llm_limiter.wait()
+                    try:
+                        parsed = _call_llm(prompt, api_key)
+                        return sym, parsed, True
+                    except Exception as exc:
+                        if "429" in str(exc) and attempt == 0:
+                            logger.info("LLM 429 rate limit for %s; waiting 12s before retry...", sym)
+                            time.sleep(12.0)
+                            continue
+                        logger.warning("LLM call failed for %s: %s", sym, exc)
+                        return sym, _fallback_explanation(sym, horizon, pick, headlines, "error de red/API"), False
+                return sym, _fallback_explanation(sym, horizon, pick, headlines, "error de red/API"), False
 
-            with ThreadPoolExecutor(max_workers=max_workers) as pool:
+            with ThreadPoolExecutor(max_workers=min(max_workers, 3)) as pool:
                 futures = [pool.submit(_worker, pick, hl) for pick, hl in pending_jobs]
                 for fut in as_completed(futures):
                     sym, parsed, should_cache = fut.result()

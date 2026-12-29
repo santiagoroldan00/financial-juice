@@ -94,11 +94,16 @@ def retry_with_backoff(
 
 
 def get_env_var(name: str) -> str | None:
-    """Return a non-empty environment variable value or None."""
+    """Return a non-empty environment variable value (without surrounding quotes) or None."""
     val = os.getenv(name)
     if val is None:
         return None
     stripped = val.strip()
-    if not stripped or stripped.startswith("your_") or stripped == '"Tu Nombre tu_email@ejemplo.com"':
+    if len(stripped) >= 2 and (
+        (stripped[0] == '"' and stripped[-1] == '"')
+        or (stripped[0] == "'" and stripped[-1] == "'")
+    ):
+        stripped = stripped[1:-1].strip()
+    if not stripped or stripped.startswith("your_") or stripped == "Tu Nombre tu_email@ejemplo.com":
         return None
     return stripped

@@ -560,3 +560,111 @@ def upsert_ai_explanation(conn: sqlite3.Connection, record: dict[str, Any]) -> i
     )
     conn.commit()
     return 1
+
+
+def get_all_upcoming_earnings(
+    conn: sqlite3.Connection,
+    as_of_date: str,
+    within_days: int = 14,
+) -> list[dict[str, Any]]:
+    """Return all upcoming earnings events across all tracked symbols."""
+    rows = conn.execute(
+        """
+        SELECT symbol, report_date, eps_estimate, revenue_estimate, hour, quarter, year
+        FROM earnings_calendar
+        WHERE report_date >= ?
+          AND report_date <= date(?, '+' || ? || ' days')
+        ORDER BY report_date ASC, symbol ASC;
+        """,
+        (as_of_date, as_of_date, int(within_days)),
+    ).fetchall()
+    return [
+        {
+            "symbol": r[0],
+            "report_date": r[1],
+            "eps_estimate": r[2],
+            "revenue_estimate": r[3],
+            "hour": r[4],
+            "quarter": r[5],
+            "year": r[6],
+        }
+        for r in rows
+    ]
+
+
+def get_signals_log(
+    conn: sqlite3.Connection,
+    horizon: str | None = None,
+    limit: int = 500,
+) -> list[dict[str, Any]]:
+    """Return historical signals from signals_log ordered newest first."""
+    sql = (
+        "SELECT id, created_at, symbol, horizon, score, regime, "
+        "entry_price, exit_date, exit_price, return_pct, rationale "
+        "FROM signals_log"
+    )
+    params: list[Any] = []
+    if horizon:
+        sql += " WHERE horizon = ?"
+        params.append(horizon)
+    sql += " ORDER BY created_at DESC, id DESC LIMIT ?;"
+    params.append(int(limit))
+    rows = conn.execute(sql, params).fetchall()
+    return [
+        {
+            "id": r[0],
+            "created_at": r[1],
+            "symbol": r[2],
+            "horizon": r[3],
+            "score": r[4],
+            "regime": r[5],
+            "entry_price": r[6],
+            "exit_date": r[7],
+            "exit_price": r[8],
+            "return_pct": r[9],
+            "rationale": r[10],
+        }
+        for r in rows
+    ]
+
+
+def close_open_signals(
+    conn: sqlite3.Connection,
+    exit_date: str,
+    horizon: str | None = None,
+) -> int:
+    """Close open signals (exit_date IS NULL) using the latest price <= exit_date in SQLite."""
+    sql = "SELECT id, symbol, entry_price FROM signals_log WHERE exit_date IS NULL"
+    params: list[Any] = []
+    if horizon:
+        sql += " AND horizon = ?"
+        params.append(horizon)
+    open_rows = conn.execute(sql, params).fetchall()
+    if not open_rows:
+        return 0
+
+    closed = 0
+    for sig_id, symbol, entry_price in open_rows:
+        px_row = conn.execute(
+            "SELECT close FROM daily_prices WHERE symbol = ? AND date <= ? ORDER BY date DESC LIMIT 1;",
+            (symbol, exit_date),
+        ).fetchone()
+        if not px_row or px_row[0] is None:
+            continue
+        exit_px = float(px_row[0])
+        ret_pct = (
+            round(((exit_px / float(entry_price)) - 1.0) * 100.0, 2)
+            if entry_price and float(entry_price) > 0
+            else None
+        )
+        conn.execute(
+            """
+            UPDATE signals_log
+            SET exit_date = ?, exit_price = ?, return_pct = ?
+            WHERE id = ?;
+            """,
+            (exit_date, round(exit_px, 4), ret_pct, sig_id),
+        )
+        closed += 1
+    conn.commit()
+    return closed
