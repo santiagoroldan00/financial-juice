@@ -86,6 +86,18 @@ TABLES_SQL: tuple[str, ...] = (
         rationale TEXT
     );
     """,
+    """
+    CREATE TABLE IF NOT EXISTS earnings_calendar (
+        symbol TEXT NOT NULL,
+        report_date TEXT NOT NULL,
+        eps_estimate REAL,
+        revenue_estimate REAL,
+        hour TEXT,
+        quarter INTEGER,
+        year INTEGER,
+        PRIMARY KEY (symbol, report_date)
+    );
+    """,
 )
 
 INDEXES_SQL: tuple[str, ...] = (
@@ -95,6 +107,7 @@ INDEXES_SQL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_news_events_symbol_published ON news_events (symbol, published_at);",
     "CREATE INDEX IF NOT EXISTS idx_signals_log_symbol_created ON signals_log (symbol, created_at);",
     "CREATE INDEX IF NOT EXISTS idx_signals_log_horizon_created ON signals_log (horizon, created_at);",
+    "CREATE INDEX IF NOT EXISTS idx_earnings_calendar_symbol_date ON earnings_calendar (symbol, report_date);",
 )
 
 
