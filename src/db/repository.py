@@ -614,6 +614,65 @@ def get_cached_explanation(
     }
 
 
+def get_latest_explanation_for_symbol(
+    conn: sqlite3.Connection,
+    symbol: str,
+    preferred_horizon: str | None = None,
+) -> dict[str, Any] | None:
+    """Return the most recent cached AI explanation for a symbol (preferring preferred_horizon if available)."""
+    import json
+
+    if preferred_horizon:
+        row = conn.execute(
+            """
+            SELECT symbol, as_of_date, horizon, resumen_tesis,
+                   catalizadores_json, banderas_rojas_json,
+                   nivel_conviccion_cualitativa, created_at
+            FROM ai_explanations
+            WHERE symbol = ? AND horizon = ?
+            ORDER BY as_of_date DESC, created_at DESC LIMIT 1;
+            """,
+            (symbol, preferred_horizon),
+        ).fetchone()
+        if row:
+            return {
+                "symbol": row[0],
+                "as_of_date": row[1],
+                "horizon": row[2],
+                "resumen_tesis": row[3],
+                "catalizadores": json.loads(row[4]),
+                "banderas_rojas": json.loads(row[5]),
+                "nivel_conviccion_cualitativa": row[6],
+                "created_at": row[7],
+                "cached": True,
+            }
+
+    row = conn.execute(
+        """
+        SELECT symbol, as_of_date, horizon, resumen_tesis,
+               catalizadores_json, banderas_rojas_json,
+               nivel_conviccion_cualitativa, created_at
+        FROM ai_explanations
+        WHERE symbol = ?
+        ORDER BY as_of_date DESC, created_at DESC LIMIT 1;
+        """,
+        (symbol,),
+    ).fetchone()
+    if not row:
+        return None
+    return {
+        "symbol": row[0],
+        "as_of_date": row[1],
+        "horizon": row[2],
+        "resumen_tesis": row[3],
+        "catalizadores": json.loads(row[4]),
+        "banderas_rojas": json.loads(row[5]),
+        "nivel_conviccion_cualitativa": row[6],
+        "created_at": row[7],
+        "cached": True,
+    }
+
+
 def upsert_ai_explanation(conn: sqlite3.Connection, record: dict[str, Any]) -> int:
     """Persist an AI explanation in SQLite cache."""
     import json
@@ -906,3 +965,180 @@ def get_latest_valuations(
         "analyst_count", "analyst_upside_pct", "updated_at",
     )
     return [dict(zip(cols, r)) for r in rows]
+
+
+def upsert_propicks_picks(
+    conn: sqlite3.Connection,
+    strategy_id: str,
+    as_of_date: str,
+    rows: Iterable[dict[str, Any]],
+) -> int:
+    """Replace or upsert monthly ProPicks selections (active + exits) for (strategy_id, as_of_date)."""
+    conn.execute(
+        "DELETE FROM propicks_picks WHERE strategy_id = ? AND as_of_date = ?;",
+        (strategy_id, as_of_date),
+    )
+    data = [
+        (
+            strategy_id,
+            as_of_date,
+            r["symbol"],
+            r.get("rank"),
+            r["status"],
+            r.get("strategy_score"),
+            r.get("current_price"),
+            r.get("fair_value"),
+            r.get("fair_value_upside_pct"),
+            r.get("analyst_upside_pct"),
+            r.get("health_score"),
+            r.get("health_label"),
+            r.get("roic_pct"),
+            r.get("op_margin_pct"),
+            r.get("rev_cagr_pct"),
+            r.get("net_debt_to_ebitda"),
+            r.get("pe_ratio"),
+            r.get("rationale"),
+        )
+        for r in rows
+        if r.get("symbol") and r.get("status")
+    ]
+    if data:
+        conn.executemany(
+            """
+            INSERT INTO propicks_picks (
+                strategy_id, as_of_date, symbol, rank, status, strategy_score,
+                current_price, fair_value, fair_value_upside_pct, analyst_upside_pct,
+                health_score, health_label, roic_pct, op_margin_pct, rev_cagr_pct,
+                net_debt_to_ebitda, pe_ratio, rationale
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            data,
+        )
+    conn.commit()
+    return len(data)
+
+
+def get_latest_propicks_picks(
+    conn: sqlite3.Connection,
+    strategy_id: str,
+    as_of_date: str | None = None,
+) -> list[dict[str, Any]]:
+    """Return the latest monthly ProPicks list (including SALIDA rows) for a strategy."""
+    if as_of_date:
+        date_row = conn.execute(
+            "SELECT MAX(as_of_date) FROM propicks_picks WHERE strategy_id = ? AND as_of_date <= ?;",
+            (strategy_id, as_of_date),
+        ).fetchone()
+    else:
+        date_row = conn.execute(
+            "SELECT MAX(as_of_date) FROM propicks_picks WHERE strategy_id = ?;",
+            (strategy_id,),
+        ).fetchone()
+
+    target_date = date_row[0] if date_row and date_row[0] else None
+    if not target_date:
+        return []
+
+    rows = conn.execute(
+        """
+        SELECT strategy_id, as_of_date, symbol, rank, status, strategy_score,
+               current_price, fair_value, fair_value_upside_pct, analyst_upside_pct,
+               health_score, health_label, roic_pct, op_margin_pct, rev_cagr_pct,
+               net_debt_to_ebitda, pe_ratio, rationale
+        FROM propicks_picks
+        WHERE strategy_id = ? AND as_of_date = ?
+        ORDER BY CASE WHEN status = 'SALIDA' THEN 1 ELSE 0 END ASC,
+                 COALESCE(rank, 999) ASC,
+                 symbol ASC;
+        """,
+        (strategy_id, target_date),
+    ).fetchall()
+    cols = (
+        "strategy_id", "as_of_date", "symbol", "rank", "status", "strategy_score",
+        "current_price", "fair_value", "fair_value_upside_pct", "analyst_upside_pct",
+        "health_score", "health_label", "roic_pct", "op_margin_pct", "rev_cagr_pct",
+        "net_debt_to_ebitda", "pe_ratio", "rationale",
+    )
+    return [dict(zip(cols, r)) for r in rows]
+
+
+def upsert_propicks_history(
+    conn: sqlite3.Connection,
+    strategy_id: str,
+    as_of_date: str,
+    metrics: dict[str, Any],
+    equity_curve: list[dict[str, Any]],
+    closed_positions: list[dict[str, Any]],
+    updated_at: str,
+) -> int:
+    """Persist backtest curve, metrics, and closed historical positions for a ProPicks strategy."""
+    import json
+
+    conn.execute(
+        """
+        INSERT INTO propicks_history (
+            strategy_id, as_of_date, metrics_json, equity_curve_json,
+            closed_positions_json, updated_at
+        )
+        VALUES (?, ?, ?, ?, ?, ?)
+        ON CONFLICT(strategy_id, as_of_date) DO UPDATE SET
+            metrics_json = excluded.metrics_json,
+            equity_curve_json = excluded.equity_curve_json,
+            closed_positions_json = excluded.closed_positions_json,
+            updated_at = excluded.updated_at;
+        """,
+        (
+            strategy_id,
+            as_of_date,
+            json.dumps(metrics, ensure_ascii=False),
+            json.dumps(equity_curve, ensure_ascii=False),
+            json.dumps(closed_positions, ensure_ascii=False),
+            updated_at,
+        ),
+    )
+    conn.commit()
+    return 1
+
+
+def get_latest_propicks_history(
+    conn: sqlite3.Connection,
+    strategy_id: str,
+    as_of_date: str | None = None,
+) -> dict[str, Any] | None:
+    """Return latest stored backtest metrics, equity curve, and closed positions for a strategy."""
+    import json
+
+    if as_of_date:
+        row = conn.execute(
+            """
+            SELECT strategy_id, as_of_date, metrics_json, equity_curve_json,
+                   closed_positions_json, updated_at
+            FROM propicks_history
+            WHERE strategy_id = ? AND as_of_date <= ?
+            ORDER BY as_of_date DESC LIMIT 1;
+            """,
+            (strategy_id, as_of_date),
+        ).fetchone()
+    else:
+        row = conn.execute(
+            """
+            SELECT strategy_id, as_of_date, metrics_json, equity_curve_json,
+                   closed_positions_json, updated_at
+            FROM propicks_history
+            WHERE strategy_id = ?
+            ORDER BY as_of_date DESC LIMIT 1;
+            """,
+            (strategy_id,),
+        ).fetchone()
+
+    if not row:
+        return None
+    return {
+        "strategy_id": row[0],
+        "as_of_date": row[1],
+        "metrics": json.loads(row[2]),
+        "equity_curve": json.loads(row[3]),
+        "closed_positions": json.loads(row[4]),
+        "updated_at": row[5],
+    }

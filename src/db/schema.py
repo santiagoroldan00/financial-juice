@@ -151,6 +151,40 @@ TABLES_SQL: tuple[str, ...] = (
         PRIMARY KEY (symbol, as_of_date)
     );
     """,
+    """
+    CREATE TABLE IF NOT EXISTS propicks_picks (
+        strategy_id TEXT NOT NULL,
+        as_of_date TEXT NOT NULL,
+        symbol TEXT NOT NULL,
+        rank INTEGER,
+        status TEXT NOT NULL,
+        strategy_score REAL,
+        current_price REAL,
+        fair_value REAL,
+        fair_value_upside_pct REAL,
+        analyst_upside_pct REAL,
+        health_score REAL,
+        health_label TEXT,
+        roic_pct REAL,
+        op_margin_pct REAL,
+        rev_cagr_pct REAL,
+        net_debt_to_ebitda REAL,
+        pe_ratio REAL,
+        rationale TEXT,
+        PRIMARY KEY (strategy_id, as_of_date, symbol)
+    );
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS propicks_history (
+        strategy_id TEXT NOT NULL,
+        as_of_date TEXT NOT NULL,
+        metrics_json TEXT NOT NULL,
+        equity_curve_json TEXT NOT NULL,
+        closed_positions_json TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (strategy_id, as_of_date)
+    );
+    """,
 )
 
 INDEXES_SQL: tuple[str, ...] = (
@@ -163,6 +197,7 @@ INDEXES_SQL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_earnings_calendar_symbol_date ON earnings_calendar (symbol, report_date);",
     "CREATE INDEX IF NOT EXISTS idx_ai_explanations_date_horizon ON ai_explanations (as_of_date, horizon);",
     "CREATE INDEX IF NOT EXISTS idx_valuations_date_symbol ON valuations (as_of_date, symbol);",
+    "CREATE INDEX IF NOT EXISTS idx_propicks_picks_strat_date ON propicks_picks (strategy_id, as_of_date);",
 )
 
 FUNDAMENTALS_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (

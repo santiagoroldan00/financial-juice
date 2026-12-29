@@ -1,5 +1,5 @@
-"""Monthly rebalance pipeline: closes prior open signals, scores all horizons,
-logs new signals into signals_log, generates AI explanations, and sends summary.
+"""Monthly rebalance pipeline: updates valuations, closes prior open signals,
+runs the 3 ProPicks strategies, logs new signals, caches Gemini explanations, and sends summary.
 
 Usage:
     python3 -m scripts.run_monthly_rebalance
@@ -22,17 +22,19 @@ from src.ingestion.macro import ingest_macro
 from src.ingestion.prices import ingest_prices
 from src.ingestion.rate_limiter import load_env_file
 from src.ingestion.universe import normalize_symbol, sync_universe
-from src.models.scorer import run_scoring_pipeline
+from src.models.propicks import PROPICKS_STRATEGIES, run_propicks_pipeline
+from src.models.valuation import compute_and_store_valuations
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Run unattended monthly rebalance pipeline."
+        description="Run unattended monthly ProPicks rebalance pipeline."
     )
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG_PATH)
     parser.add_argument("--top-n", type=int, default=10)
-    parser.add_argument("--limit", type=int, default=50)
+    parser.add_argument("--limit", type=int, default=30)
     parser.add_argument("--skip-ingestion", action="store_true")
+    parser.add_argument("--skip-valuation", action="store_true")
     parser.add_argument("--skip-ai", action="store_true")
     parser.add_argument("--no-sec", action="store_true")
     parser.add_argument("--notify", action="store_true")
@@ -58,57 +60,75 @@ def main(argv: list[str] | None = None) -> int:
     today_str = date.today().isoformat()
 
     with get_connection(db_path) as conn:
+        initial = [
+            normalize_symbol(s)
+            for s in config.get("universe", {}).get("initial_tickers", [])
+        ]
+        symbols = initial[: args.limit] if initial else get_active_tickers(conn, limit=args.limit)
+        benchmark = normalize_symbol(config.get("universe", {}).get("benchmark", "SPY"))
+
         if not args.skip_ingestion:
             sync_universe(conn, config)
-            initial = [
-                normalize_symbol(s)
-                for s in config.get("universe", {}).get("initial_tickers", [])
-            ]
-            symbols = initial[: args.limit] if initial else get_active_tickers(conn, limit=args.limit)
-            benchmark = normalize_symbol(config.get("universe", {}).get("benchmark", "SPY"))
-            if benchmark and benchmark not in symbols:
-                symbols.append(benchmark)
-
-            logger.info("Ingesting prices, macro, and fundamentals for %d symbols...", len(symbols))
-            logger.info("Prices: %s", ingest_prices(conn, symbols, config))
+            ingest_syms = [*symbols, benchmark] if (benchmark and benchmark not in symbols) else symbols
+            logger.info("Ingesting prices, macro, and 10-K fundamentals for %d symbols...", len(ingest_syms))
+            logger.info("Prices: %s", ingest_prices(conn, ingest_syms, config))
             logger.info("Macro: %s", ingest_macro(conn, config))
-            logger.info("Fundamentals: %s", ingest_fundamentals(conn, symbols, config))
+            logger.info("Fundamentals (10-K): %s", ingest_fundamentals(conn, symbols, config, max_filings_per_symbol=5))
+
+        if not args.skip_valuation:
+            vals = compute_and_store_valuations(
+                conn, symbols, config, fetch_yfinance=not args.skip_ingestion
+            )
+            logger.info("Valuations updated for %d symbols.", len(vals))
 
         closed_count = close_open_signals(conn, exit_date=today_str)
         logger.info("Closed prior open signals in signals_log: %d", closed_count)
 
-        scoring = run_scoring_pipeline(
+        propicks = run_propicks_pipeline(
             conn,
             config,
+            symbols=symbols,
             top_n=args.top_n,
-            save_signals=True,
+            persist=True,
+            save_signals_log=True,
         )
+        eff_date = propicks["as_of_date"]
         logger.info(
-            "Macro=%s | Saved %d new signals to signals_log.",
-            scoring["macro_regime"]["regime"],
-            scoring["signals_saved"],
+            "ProPicks rebalance complete (as_of=%s, Macro=%s).",
+            eff_date,
+            propicks["macro_regime"]["regime"],
         )
 
         if not args.skip_ai:
-            for horizon in ("short_term", "medium_term", "long_term"):
+            for strat_id in PROPICKS_STRATEGIES:
+                active = propicks["strategies"][strat_id]["active_picks"]
+                if not active:
+                    continue
+                picks_for_ai = [
+                    {**p, "score": p["strategy_score"]}
+                    for p in active
+                ]
                 explain_top_picks(
                     conn,
-                    scoring[horizon],
-                    horizon=horizon,
-                    as_of_date=today_str,
+                    picks_for_ai,
+                    horizon=strat_id,
+                    as_of_date=eff_date,
                     include_sec_excerpts=not args.no_sec,
                 )
-            logger.info("AI explanations cached for all horizons (Top-%d).", args.top_n)
+            logger.info("Gemini explanations cached for ProPicks strategies.")
 
         if args.notify:
+            summary_picks = {
+                data["meta"]["name"]: [
+                    {"symbol": p["symbol"], "score": p["strategy_score"]}
+                    for p in data["active_picks"]
+                ]
+                for data in propicks["strategies"].values()
+            }
             msg = format_pipeline_summary(
-                f"Rebalanceo Mensual ({today_str})",
-                scoring["macro_regime"],
-                {
-                    "Corto": scoring["short_term"],
-                    "Mediano": scoring["medium_term"],
-                    "Largo": scoring["long_term"],
-                },
+                f"ProPicks Mensual ({eff_date})",
+                propicks["macro_regime"],
+                summary_picks,
             )
             send_telegram_message(msg)
 
