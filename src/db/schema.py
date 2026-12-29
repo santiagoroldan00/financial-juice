@@ -185,6 +185,24 @@ TABLES_SQL: tuple[str, ...] = (
         PRIMARY KEY (strategy_id, as_of_date)
     );
     """,
+    """
+    CREATE TABLE IF NOT EXISTS holdings_13f (
+        fund_id TEXT NOT NULL,
+        fund_name TEXT NOT NULL,
+        cik TEXT NOT NULL,
+        filing_date TEXT NOT NULL,
+        period_end TEXT NOT NULL,
+        rank INTEGER NOT NULL,
+        symbol TEXT,
+        issuer_name TEXT NOT NULL,
+        cusip TEXT,
+        value_usd REAL NOT NULL,
+        shares REAL,
+        weight_pct REAL NOT NULL,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (fund_id, filing_date, rank)
+    );
+    """,
 )
 
 INDEXES_SQL: tuple[str, ...] = (
@@ -198,6 +216,7 @@ INDEXES_SQL: tuple[str, ...] = (
     "CREATE INDEX IF NOT EXISTS idx_ai_explanations_date_horizon ON ai_explanations (as_of_date, horizon);",
     "CREATE INDEX IF NOT EXISTS idx_valuations_date_symbol ON valuations (as_of_date, symbol);",
     "CREATE INDEX IF NOT EXISTS idx_propicks_picks_strat_date ON propicks_picks (strategy_id, as_of_date);",
+    "CREATE INDEX IF NOT EXISTS idx_holdings_13f_fund_date ON holdings_13f (fund_id, filing_date);",
 )
 
 FUNDAMENTALS_MIGRATION_COLUMNS: tuple[tuple[str, str], ...] = (

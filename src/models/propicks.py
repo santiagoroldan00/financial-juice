@@ -835,8 +835,8 @@ def _run_strategy_walkforward_backtest(
                         "symbol": sym,
                         "entry_date": pos["entry_date"],
                         "exit_date": reb_date,
-                        "entry_price": round(pos["entry_raw_price"], 2),
-                        "exit_price": round(self_raw_price(pit, sym, reb_date, exit_adj), 2),
+                        "entry_price": round(pos["entry_adj_price"], 2),
+                        "exit_price": round(exit_adj, 2),
                         "return_pct": round(ret_pct, 2),
                         "months_held": pos["months_held"],
                     }

@@ -1142,3 +1142,80 @@ def get_latest_propicks_history(
         "closed_positions": json.loads(row[4]),
         "updated_at": row[5],
     }
+
+
+def upsert_holdings_13f(
+    conn: sqlite3.Connection,
+    fund_id: str,
+    filing_date: str,
+    rows: Iterable[dict[str, Any]],
+) -> int:
+    """Replace or insert top 13F holdings for (fund_id, filing_date)."""
+    conn.execute(
+        "DELETE FROM holdings_13f WHERE fund_id = ? AND filing_date = ?;",
+        (fund_id, filing_date),
+    )
+    data = [
+        (
+            fund_id,
+            r["fund_name"],
+            r["cik"],
+            filing_date,
+            r["period_end"],
+            int(r["rank"]),
+            r.get("symbol"),
+            r["issuer_name"],
+            r.get("cusip"),
+            float(r["value_usd"]),
+            r.get("shares"),
+            float(r["weight_pct"]),
+            r["updated_at"],
+        )
+        for r in rows
+    ]
+    if data:
+        conn.executemany(
+            """
+            INSERT INTO holdings_13f (
+                fund_id, fund_name, cik, filing_date, period_end,
+                rank, symbol, issuer_name, cusip, value_usd, shares,
+                weight_pct, updated_at
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+            """,
+            data,
+        )
+    conn.commit()
+    return len(data)
+
+
+def get_latest_holdings_13f(
+    conn: sqlite3.Connection,
+    fund_id: str,
+) -> list[dict[str, Any]]:
+    """Return the latest stored Form 13F holdings for a fund ordered by rank ASC."""
+    date_row = conn.execute(
+        "SELECT MAX(filing_date) FROM holdings_13f WHERE fund_id = ?;",
+        (fund_id,),
+    ).fetchone()
+    latest_filing = date_row[0] if date_row and date_row[0] else None
+    if not latest_filing:
+        return []
+
+    rows = conn.execute(
+        """
+        SELECT fund_id, fund_name, cik, filing_date, period_end,
+               rank, symbol, issuer_name, cusip, value_usd, shares,
+               weight_pct, updated_at
+        FROM holdings_13f
+        WHERE fund_id = ? AND filing_date = ?
+        ORDER BY rank ASC;
+        """,
+        (fund_id, latest_filing),
+    ).fetchall()
+    cols = (
+        "fund_id", "fund_name", "cik", "filing_date", "period_end",
+        "rank", "symbol", "issuer_name", "cusip", "value_usd", "shares",
+        "weight_pct", "updated_at",
+    )
+    return [dict(zip(cols, r)) for r in rows]
